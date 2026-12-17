@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="ca">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GEOTOUR – Mapa</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+  html, body { height: 100%; margin: 0; font-family: system-ui, sans-serif; }
+  #map { height: 100%; }
+  #estat {
+    position: absolute; z-index: 1000; left: 50%; bottom: 12px; transform: translateX(-50%);
+    background: rgba(255,255,255,.92); padding: 4px 12px; border-radius: 12px;
+    font-size: 12px; color: #333; box-shadow: 0 1px 4px rgba(0,0,0,.3);
+  }
+  .pin { background: none; border: 0; filter: drop-shadow(0 1px 2px rgba(0,0,0,.5)); }
+  #llegenda {
+    position: absolute; z-index: 1000; left: 10px; bottom: 36px; max-width: calc(100% - 20px);
+    background: rgba(255,255,255,.95); padding: 8px 10px; border-radius: 10px;
+    box-shadow: 0 1px 6px rgba(0,0,0,.3); font-size: 13px;
+  }
+  #llegenda b { display: block; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: #666; margin-bottom: 4px; }
+  #llegenda button {
+    display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none;
+    padding: 3px 4px; border-radius: 6px; cursor: pointer; font: inherit; color: #222; text-align: left;
+  }
+  #llegenda button:hover { background: #f0f0f0; }
+  #llegenda button.off { opacity: .35; }
+  #llegenda i { width: 14px; height: 14px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.45); flex: none; }
+  #llegenda em { margin-left: auto; padding-left: 10px; font-style: normal; color: #777; font-size: 12px; }
+  #llegenda .tots { color: #1f5fd1; font-size: 12px; margin-top: 2px; }
+  .popup .dia { display: inline-block; color: #fff; font-size: 12px; font-weight: 700; padding: 1px 9px; border-radius: 10px; margin-bottom: 6px; }
+  .popup .fet { display: inline-block; margin-left: 6px; color: #1e9e4a; font-size: 12px; font-weight: 700; }
+  .popup .enllacos { margin-top: 8px; display: flex; gap: 12px; }
+  .popup a { color: #1a5fd0; text-decoration: none; font-weight: 500; }
+  .popup a:hover { text-decoration: underline; }
+  .popup h3 { margin: 0 0 6px; font-size: 16px; }
+  .popup div { font-size: 13px; line-height: 1.4; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="llegenda" hidden></div>
+<div id="estat">Carregant…</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+// ====== CONFIGURACIÓ ======
+const SHEET_ID = "1g5uMIHib_ZgXZ3XVL1bEYedA7KjME1LLI71BBO3JRwU";
+const URL_CSV = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv`;
+const REFRESC_SEGONS = 30;   // cada quants segons es torna a llegir el full
+// ==========================
+
+const map = L.map("map").setView([41.4, 1.6], 8);
+L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", {
+  maxZoom: 19,
+  attribution: "Tiles &copy; Esri"
+}).addTo(map);
+
+// 8 colors ben diferenciats (un per dia). Si hi ha més de 8 dies, es tornen a repetir.
+const COLORS_DIA = ["#e41a1c", "#ff7f00", "#e6b800", "#2ca02c", "#00a3a3", "#1f5fd1", "#8e44ad", "#e91e8c"];
+const colorDia = d => d ? COLORS_DIA[(d - 1) % COLORS_DIA.length] : "#666666";
+
+function icona(dia, fet) {
+  const c = colorDia(dia), t = c === "#e6b800" ? "#222" : "#fff";
+  const vist = fet
+    ? `<circle cx="26" cy="7" r="6.5" fill="#1e9e4a" stroke="#fff" stroke-width="1.8"/><path d="M22.6 7.2l2.5 2.5 4.4-4.8" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`
+    : "";
+  return L.divIcon({
+    className: "pin",
+    html: `<svg viewBox="0 0 34 42" width="34" height="42"><g opacity="${fet ? .62 : 1}"><path d="M15 1C7.3 1 1 7.2 1 14.8 1 25.5 15 41 15 41s14-15.5 14-26.2C29 7.2 22.7 1 15 1z" fill="${c}" stroke="#fff" stroke-width="2"/><text x="15" y="19.5" text-anchor="middle" font-size="13" font-weight="700" font-family="system-ui,sans-serif" fill="${t}">${dia || ""}</text></g>${vist}</svg>`,
+    iconSize: [34, 42], iconAnchor: [15, 41], popupAnchor: [0, -36]
+  });
+}
+
+const capa = L.layerGroup().addTo(map);
+const ocults = new Set();      // dies amagats des de la llegenda
+let darrersPunts = [];
+let darreraFirma = "";
+let primeraVegada = true;
+const estat = document.getElementById("estat");
+
+// Parser CSV (admet cel·les amb salts de línia i cometes)
+function parseCSV(text) {
+  const files = []; let fila = [], cel = "", dins = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (dins) {
+      if (c === '"') { if (text[i + 1] === '"') { cel += '"'; i++; } else dins = false; }
+      else cel += c;
+    } else if (c === '"') dins = true;
+    else if (c === ",") { fila.push(cel); cel = ""; }
+    else if (c === "\n") { fila.push(cel); files.push(fila); fila = []; cel = ""; }
+    else if (c !== "\r") cel += c;
+  }
+  if (cel !== "" || fila.length) { fila.push(cel); files.push(fila); }
+  return files;
+}
+
+const norm = s => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
+const esc = s => s.replace(/[&<>"]/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[m]));
+
+function extreuPunts(files) {
+  if (!files.length) return [];
+  const cap = files[0].map(norm);
+  const iLloc = cap.indexOf("lloc");
+  const iHor = cap.indexOf("horaris");
+  const iCoord = cap.indexOf("coordenades");
+  const iDia = cap.indexOf("dia");
+  const iFet = cap.indexOf("fet");
+  if (iLloc < 0 || iHor < 0 || iCoord < 0) throw new Error("Falten columnes (Lloc, Horaris, Coordenades)");
+  const punts = [];
+  for (const f of files.slice(1)) {
+    const nums = (f[iCoord] || "").match(/-?\d+(?:\.\d+)?/g);
+    if (!nums || nums.length < 2) continue;
+    const lat = parseFloat(nums[0]), lng = parseFloat(nums[1]);
+    if (isNaN(lat) || isNaN(lng)) continue;
+    const dia = iDia >= 0 ? parseInt((f[iDia] || "").match(/\d+/)?.[0], 10) : NaN;
+    const fet = iFet >= 0 && /^(true|cert|verdader|si|yes|x|1|✓|✔)$/.test(norm(f[iFet] || ""));
+    punts.push({ lloc: (f[iLloc] || "").trim(), horaris: (f[iHor] || "").trim(), lat, lng, dia: isNaN(dia) ? 0 : dia, fet });
+  }
+  return punts;
+}
+
+function llegenda(punts) {
+  const dies = [...new Set(punts.map(p => p.dia))].sort((a, b) => (a || 99) - (b || 99));
+  const box = document.getElementById("llegenda");
+  box.hidden = !dies.length;
+  box.innerHTML = "<b>Dies</b>" + dies.map(d =>
+    `<button type="button" data-d="${d}" class="${ocults.has(d) ? "off" : ""}"><i style="background:${colorDia(d)}"></i>${d ? "Dia " + d : "Sense dia"}<em title="fets / total">${(() => { const g = punts.filter(p => p.dia === d); const f = g.filter(p => p.fet).length; return f ? f + "/" + g.length : g.length; })()}</em></button>`
+  ).join("") + (ocults.size ? '<button type="button" class="tots" data-d="tots">Mostra tots els dies</button>' : "");
+}
+document.getElementById("llegenda").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.d === "tots") ocults.clear();
+  else { const d = +b.dataset.d; ocults.has(d) ? ocults.delete(d) : ocults.add(d); }
+  pintar(darrersPunts);
+});
+
+function pintar(punts) {
+  darrersPunts = punts;
+  capa.clearLayers();
+  llegenda(punts);
+  punts.filter(p => !ocults.has(p.dia)).forEach(p => {
+    const dia = p.dia ? `<span class="dia" style="background:${colorDia(p.dia)};${colorDia(p.dia) === "#e6b800" ? "color:#222" : ""}">Dia ${p.dia}</span>` : "";
+    L.marker([p.lat, p.lng], { icon: icona(p.dia, p.fet), zIndexOffset: p.fet ? -500 : 0 }).addTo(capa).bindPopup(
+      `<div class="popup">${dia}${p.fet ? '<span class="fet">✔ Fet</span>' : ""}<h3>${esc(p.lloc)}</h3><div>${esc(p.horaris).replace(/\n/g, "<br>")}</div>
+        <div class="enllacos"><a href="https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lng}" target="_blank" rel="noopener">Com arribar-hi ↗</a><a href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}" target="_blank" rel="noopener">Obre a Google Maps ↗</a></div></div>`
+    );
+  });
+  if (primeraVegada && punts.length) {
+    map.fitBounds(L.latLngBounds(punts.map(p => [p.lat, p.lng])), { padding: [40, 40] });
+    primeraVegada = false;
+  }
+}
+
+// Lectura del full via <script> (JSONP): no depèn de CORS i funciona des d'un fitxer local
+function llegeixFull() {
+  return new Promise((resolve, reject) => {
+    const cb = "cb_" + Date.now();
+    const s = document.createElement("script");
+    const neteja = () => { clearTimeout(t); delete window[cb]; s.remove(); };
+    const t = setTimeout(() => { neteja(); reject(new Error("temps d'espera esgotat")); }, 15000);
+    window[cb] = d => { neteja(); resolve(d); };
+    s.onerror = () => { neteja(); reject(new Error("no s'ha pogut accedir al full (està compartit amb enllaç?)")); };
+    s.src = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?headers=1&tqx=out:json;responseHandler:${cb}&_=${Date.now()}`;
+    document.head.appendChild(s);
+  });
+}
+
+async function actualitza() {
+  try {
+    const d = await llegeixFull();
+    if (d.status !== "ok") throw new Error("resposta de Google: " + d.status);
+    let cap = d.table.cols.map(c => c.label || "");
+    let files = d.table.rows.map(r => (r.c || []).map(c => (c && c.v != null) ? String(c.v) : ""));
+    if (cap.every(l => !l)) { cap = files.shift() || []; }   // si Google no detecta la capçalera
+    const punts = extreuPunts([cap, ...files]);
+    const firma = JSON.stringify(punts);
+    if (firma !== darreraFirma) { darreraFirma = firma; pintar(punts); }
+    estat.textContent = `${punts.length} punts · actualitzat ${new Date().toLocaleTimeString("ca")}`;
+  } catch (e) {
+    estat.textContent = "No s'ha pogut llegir el full: " + e.message;
+  }
+}
+
+actualitza();
+setInterval(actualitza, REFRESC_SEGONS * 1000);
+</script>
+</body>
+</html>
